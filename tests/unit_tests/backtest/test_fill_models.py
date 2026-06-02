@@ -16,10 +16,14 @@
 Tests for the enhanced FillModel functionality with order book simulation.
 """
 
+import pytest
+
 from nautilus_trader.backtest.models import BestPriceFillModel
 from nautilus_trader.backtest.models import CompetitionAwareFillModel
 from nautilus_trader.backtest.models import FillModel
 from nautilus_trader.backtest.models import LimitOrderPartialFillModel
+from nautilus_trader.backtest.models import LiquidityAwareFillModelConfig
+from nautilus_trader.backtest.models import LiquidityAwareTakerFillModel
 from nautilus_trader.backtest.models import MarketHoursFillModel
 from nautilus_trader.backtest.models import OneTickSlippageFillModel
 from nautilus_trader.backtest.models import ProbabilisticFillModel
@@ -27,10 +31,17 @@ from nautilus_trader.backtest.models import SizeAwareFillModel
 from nautilus_trader.backtest.models import ThreeTierFillModel
 from nautilus_trader.backtest.models import TwoTierFillModel
 from nautilus_trader.backtest.models import VolumeSensitiveFillModel
+from nautilus_trader.backtest.models.order_tags import format_order_intent_tag
+from nautilus_trader.backtest.models.order_tags import format_visible_liquidity_tag
+from nautilus_trader.backtest.models.order_tags import parse_order_intent
+from nautilus_trader.backtest.models.order_tags import parse_visible_liquidity
 from nautilus_trader.common.component import TestClock
+from nautilus_trader.common.factories import OrderFactory
 from nautilus_trader.core.rust.model import BookType
 from nautilus_trader.core.rust.model import OrderSide
 from nautilus_trader.model.book import OrderBook
+from nautilus_trader.model.identifiers import StrategyId
+from nautilus_trader.model.identifiers import TraderId
 from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Price
 from nautilus_trader.model.objects import Quantity
@@ -821,3 +832,124 @@ class TestEnhancedFillModels:
         assert asks[0].price == best_ask
         assert bids[0].size() >= 1
         assert asks[0].size() >= 1
+
+
+class TestLiquidityAwareTakerFillModel:
+    def setup_method(self):
+        self.instrument = TestInstrumentProvider.ethusdt_binance()
+        self.factory = OrderFactory(
+            trader_id=TraderId("TESTER-000"),
+            strategy_id=StrategyId("S-001"),
+            clock=TestClock(),
+        )
+        self.best_bid = Price.from_str("3000.00")
+        self.best_ask = Price.from_str("3000.01")
+
+    def _market(self, order_side, *, reduce_only=False, tags=None):
+        return self.factory.market(
+            self.instrument.id,
+            order_side,
+            self.instrument.make_qty(1),
+            reduce_only=reduce_only,
+            tags=tags,
+        )
+
+    def _book(self, fill_model, order):
+        return fill_model.get_orderbook_for_fill_simulation(
+            self.instrument,
+            order,
+            self.best_bid,
+            self.best_ask,
+        )
+
+    def test_limit_order_returns_none(self):
+        fill_model = LiquidityAwareTakerFillModel()
+        order = TestExecStubs.limit_order(instrument=self.instrument, price=self.best_bid)
+        assert self._book(fill_model, order) is None
+
+    def test_market_buy_entry_shifts_one_tick_adverse(self):
+        fill_model = LiquidityAwareTakerFillModel(slippage_ticks=1)
+        result = self._book(fill_model, self._market(OrderSide.BUY))
+
+        assert result is not None
+        assert result.book_type == BookType.L2_MBP
+        tick = float(self.instrument.price_increment)
+        assert next(iter(result.asks())).price == self.instrument.make_price(
+            float(self.best_ask) + tick
+        )
+        assert next(iter(result.bids())).price == self.instrument.make_price(
+            float(self.best_bid) - tick
+        )
+
+    def test_crypto_price_not_clamped_to_one(self):
+        # The example fill models clamp to the [0, 1] probability scale; this must not.
+        fill_model = LiquidityAwareTakerFillModel(slippage_ticks=1)
+        result = self._book(fill_model, self._market(OrderSide.BUY))
+
+        assert float(next(iter(result.asks())).price) > 1.0
+
+    def test_entry_pct_slippage_stacks_with_tick(self):
+        fill_model = LiquidityAwareTakerFillModel(slippage_ticks=1, entry_slippage_pct=0.01)
+        result = self._book(fill_model, self._market(OrderSide.BUY))
+
+        tick = float(self.instrument.price_increment)
+        raw_ask = float(self.best_ask)
+        expected = self.instrument.make_price(raw_ask + tick + raw_ask * 0.01)
+        assert next(iter(result.asks())).price == expected
+
+    def test_exit_uses_exit_pct_via_reduce_only(self):
+        fill_model = LiquidityAwareTakerFillModel(slippage_ticks=0, exit_slippage_pct=0.05)
+        result = self._book(fill_model, self._market(OrderSide.SELL, reduce_only=True))
+
+        raw_bid = float(self.best_bid)
+        expected = self.instrument.make_price(raw_bid - raw_bid * 0.05)
+        assert next(iter(result.bids())).price == expected
+
+    def test_order_intent_tag_overrides_side_fallback(self):
+        # A BUY tagged "exit" must take the exit slippage path, not the BUY-entry fallback.
+        fill_model = LiquidityAwareTakerFillModel(slippage_ticks=0, exit_slippage_pct=0.05)
+        order = self._market(OrderSide.BUY, tags=[format_order_intent_tag("exit")])
+        result = self._book(fill_model, order)
+
+        raw_ask = float(self.best_ask)
+        expected = self.instrument.make_price(raw_ask + raw_ask * 0.05)
+        assert next(iter(result.asks())).price == expected
+
+    def test_visible_liquidity_tag_sizes_the_book(self):
+        fill_model = LiquidityAwareTakerFillModel()
+        order = self._market(OrderSide.BUY, tags=[format_visible_liquidity_tag(7)])
+        result = self._book(fill_model, order)
+
+        assert next(iter(result.asks())).size() == self.instrument.make_qty(7)
+
+    def test_config_round_trip_applies_two_ticks(self):
+        config = LiquidityAwareFillModelConfig(slippage_ticks=2)
+        fill_model = LiquidityAwareTakerFillModel(config=config)
+        result = self._book(fill_model, self._market(OrderSide.BUY))
+
+        tick = float(self.instrument.price_increment)
+        assert next(iter(result.asks())).price == self.instrument.make_price(
+            float(self.best_ask) + 2 * tick
+        )
+
+    def test_negative_slippage_ticks_rejected(self):
+        with pytest.raises(ValueError):
+            LiquidityAwareTakerFillModel(slippage_ticks=-1)
+
+
+class TestExecutionIntentTags:
+    def test_order_intent_round_trip(self):
+        assert parse_order_intent([format_order_intent_tag("entry")]) == "entry"
+        assert parse_order_intent([format_order_intent_tag("EXIT")]) == "exit"
+
+    def test_order_intent_absent(self):
+        assert parse_order_intent(None) is None
+        assert parse_order_intent(["unrelated=1"]) is None
+
+    def test_visible_liquidity_round_trip(self):
+        assert parse_visible_liquidity([format_visible_liquidity_tag(12.5)]) == 12.5
+
+    def test_visible_liquidity_rejects_non_positive(self):
+        assert format_visible_liquidity_tag(0) is None
+        assert format_visible_liquidity_tag(-3) is None
+        assert parse_visible_liquidity(["visible_liquidity=oops"]) is None
