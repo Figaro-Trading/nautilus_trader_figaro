@@ -31,6 +31,8 @@ from nautilus_trader.backtest.models.fill import SizeAwareFillModel
 from nautilus_trader.backtest.models.fill import ThreeTierFillModel
 from nautilus_trader.backtest.models.fill import TwoTierFillModel
 from nautilus_trader.backtest.models.fill import VolumeSensitiveFillModel
+from nautilus_trader.backtest.models.fill_liquidity import LiquidityAwareFillModelConfig
+from nautilus_trader.backtest.models.fill_liquidity import LiquidityAwareTakerFillModel
 from nautilus_trader.backtest.models.latency import LatencyModel
 
 
@@ -43,6 +45,8 @@ __all__ = [
     "LatencyModel",
     "LeveragedMarginModel",
     "LimitOrderPartialFillModel",
+    "LiquidityAwareFillModelConfig",
+    "LiquidityAwareTakerFillModel",
     "MakerTakerFeeModel",
     "MarginModel",
     "MarginModel",
