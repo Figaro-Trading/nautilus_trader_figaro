@@ -2,10 +2,10 @@
 
 This fork tracks upstream `nautilus_trader` and carries a small set of additive,
 merge-clean patches used by the [Monstro](https://github.com/Figaro-Trading/Monstro)
-project. Patches live on the `monstro-patches` branch; `master` mirrors the pinned
+project. Patches live on the `figaro` branch; `master` mirrors the pinned
 upstream release. The active commit is pinned by `Monstro/NAUTILUS_SHA` + `make doctor`.
 
-## Patches (on top of 1.227.0)
+## Patches (on top of 1.230.0)
 
 ### backtest: LiquidityAwareTakerFillModel
 
@@ -26,3 +26,13 @@ without recompilation. Run the fork test suite with the `test` dependency group:
 ```bash
 uv sync --all-groups && uv run --no-sync pytest tests/unit_tests/backtest/test_fill_models.py
 ```
+
+## Rebase history
+
+- **2026-07-09 — bump 1.227.0 → 1.230.0.** The six `develop` backports carried on the
+  1.227.0 base (Kraken WS rate limiting, Kraken Futures fee deserialization, four
+  matching-engine L1 fill-realism fixes) were dropped: all are contained in v1.228.0.
+  The 1.230.0 base also brings the BitMEX `FFMCSX` (futures spread) instrument-type
+  variant whose absence made `_connect` fail (fail-total serde parse of the instrument
+  list) on the 1.227.0 base, plus Hyperliquid/Binance open-interest custom data.
+  Pre-bump history is preserved on the `figaro-pre-1.230` branch.
